@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Keeps numbered Hyprland workspaces contiguous per monitor.
+# When a workspace is destroyed (emptied), windows from the next higher
+# workspace are moved down into the gap, repeating until there are no gaps.
+set -u
+
+# Single instance: a second copy exits immediately.
+exec 8>"${XDG_RUNTIME_DIR:-/tmp}/hypr-compact-workspaces.instance"
+flock -n 8 || exit 0
+
+LOG="${XDG_STATE_HOME:-$HOME/.local/state}/hypr-compact-workspaces.log"
+mkdir -p "$(dirname "$LOG")"
+log() { printf '%s %s\n' "$(date +%T)" "$*" >>"$LOG"; }
+
+compact() {
+    log "compact start"
+    # Events are read sequentially below, so runs never overlap.
+    while true; do
+        local ws_json active gap_info
+        ws_json=$(hyprctl -j workspaces 2>/dev/null) || return
+        active=$(hyprctl -j activeworkspace 2>/dev/null | jq -r '.id // empty')
+        [ -n "$ws_json" ] || return
+
+        # Output: "<gap_id> <source_id>" for the first gap found on any monitor.
+        gap_info=$(jq -r -f "$(dirname "$(readlink -f "$0")")/hypr-workspace-gap.jq" <<<"$ws_json")
+
+        [ -n "$gap_info" ] || { log "no gap"; return; }
+
+        local gap src
+        read -r gap src <<<"$gap_info"
+        log "gap=$gap src=$src"
+
+        # Move every window off the source workspace into the gap, keeping focus put.
+        hyprctl -j clients | jq -r --argjson s "$src" '.[] | select(.workspace.id == $s) | .address' |
+        while read -r addr; do
+            hyprctl dispatch "hl.dsp.window.move({ workspace = $gap, follow = false, window = 'address:$addr' })" >/dev/null
+        done
+
+        # If the user was looking at the source workspace, follow its windows.
+        if [ "$active" = "$src" ]; then
+            hyprctl dispatch "hl.dsp.focus({ workspace = $gap })" >/dev/null
+        fi
+    done
+}
+
+compact
+
+socat -U - "UNIX-CONNECT:${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket2.sock" |
+while read -r line; do
+    case "$line" in
+        destroyworkspace*) log "event: $line"; compact ;;
+    esac
+done
