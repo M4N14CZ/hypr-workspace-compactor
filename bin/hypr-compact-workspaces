@@ -6,8 +6,9 @@
 # Hands off while you are working:
 #   - An empty active workspace is one you opened to use, so nothing moves.
 #   - The active workspace is never a source, so your focus is never moved.
-#   - A workspace that was active within the last HYPR_COMPACT_IDLE_SECONDS
-#     (default 600, i.e. 10 minutes) is never moved down.
+#   - The highest workspace on a monitor that was active within the last
+#     HYPR_COMPACT_IDLE_SECONDS (default 600, i.e. 10 minutes) is not moved down.
+#     Workspaces sitting between two others tighten up immediately.
 set -u
 
 # Single instance: a second copy exits immediately.
@@ -43,7 +44,7 @@ compact() {
     log "compact start"
     # Events are read sequentially below, so runs never overlap.
     while true; do
-        local ws_json active_json active active_windows skip_json gap_info gap src
+        local ws_json active_json active active_windows recent gap_info gap src
         ws_json=$(hyprctl -j workspaces 2>/dev/null) || return
         [ -n "$ws_json" ] || return
         active_json=$(hyprctl -j activeworkspace 2>/dev/null) || return
@@ -55,8 +56,8 @@ compact() {
             return
         fi
 
-        skip_json=$(recent_json | jq -c --argjson a "$active" '. + [$a]')
-        gap_info=$(jq -r --argjson skip "$skip_json" -f "$HERE/hypr-workspace-gap.jq" <<<"$ws_json")
+        recent=$(recent_json)
+        gap_info=$(jq -r --argjson active "[$active]" --argjson recent "$recent" -f "$HERE/hypr-workspace-gap.jq" <<<"$ws_json")
         [ -n "$gap_info" ] || { log "no gap"; return; }
 
         read -r gap src <<<"$gap_info"

@@ -1,5 +1,8 @@
 # Input: array of workspaces from `hyprctl -j workspaces`.
-# $skip: ids that must never be moved from (active or recently used workspaces).
+# $active: [id] of the active workspace. It is never moved from.
+# $recent: ids used within the idle window. A recently used workspace is kept
+#          only when the gap it would fill is at the bottom of the monitor.
+#          Gaps sitting between two workspaces always close at once.
 # Output: "<gap_id> <source_id>" for the first gap on any monitor, or nothing.
 [.[] | select(.id > 0)] as $all
 | ($all | map(.id)) as $taken
@@ -8,9 +11,12 @@
     $per_mon[] as $ids
     | reduce range(0; $ids | length) as $i (null;
         if . != null then .
-        else ((if $i == 0 then 0 else $ids[$i - 1] end) + 1) as $gap
-             | if $ids[$i] != $gap and (($skip | index($ids[$i])) == null) and (($taken | index($gap)) == null)
-               then {gap: $gap, src: $ids[$i]} else null end
+        else $ids[$i] as $src
+             | ((if $i == 0 then 0 else $ids[$i - 1] end) + 1) as $gap
+             | ($i == 0) as $bottom
+             | (($active | index($src)) != null or (($recent | index($src)) != null and $bottom)) as $keep
+             | if $src != $gap and (($taken | index($gap)) == null) and ($keep | not)
+               then {gap: $gap, src: $src} else null end
         end)
     | select(. != null)
     | "\(.gap) \(.src)"

@@ -19,7 +19,8 @@ It also runs one pass at startup, so a gap that existed before launch is closed.
 ## Idle rule
 
 A workspace is only moved down if it has been idle for at least 10 minutes.
-Active or recently used workspaces are left where they are. Set
+This applies to gaps at the bottom of a monitor. Gaps sitting between two
+workspaces close at once. The active workspace is never moved. Set
 `HYPR_COMPACT_IDLE_SECONDS` to change the window. Workspaces that exist at
 login count as just used, so a fresh login does not reshuffle them.
 
