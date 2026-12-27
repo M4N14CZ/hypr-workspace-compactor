@@ -6,23 +6,44 @@
 # Hands off while you are working:
 #   - An empty active workspace is one you opened to use, so nothing moves.
 #   - The active workspace is never a source, so your focus is never moved.
+#   - A workspace that was active within the last HYPR_COMPACT_IDLE_SECONDS
+#     (default 600, i.e. 10 minutes) is never moved down.
 set -u
 
 # Single instance: a second copy exits immediately.
 exec 8>"${XDG_RUNTIME_DIR:-/tmp}/hypr-compact-workspaces.instance"
 flock -n 8 || exit 0
 
+IDLE="${HYPR_COMPACT_IDLE_SECONDS:-600}"
 LOG="${XDG_STATE_HOME:-$HOME/.local/state}/hypr-compact-workspaces.log"
 mkdir -p "$(dirname "$LOG")"
 log() { printf '%s %s\n' "$(date +%T)" "$*" >>"$LOG"; }
 
 HERE="$(dirname "$(readlink -f "$0")")"
 
+# Last time (epoch seconds) each workspace id was active or created.
+declare -A LAST
+now() { date +%s; }
+
+# Workspaces that already exist at startup count as just used, so a fresh
+# login does not immediately reshuffle them.
+while read -r id; do LAST[$id]=$(now); done < <(hyprctl -j workspaces 2>/dev/null | jq -r '.[].id')
+
+# JSON array of ids used within the idle window.
+recent_json() {
+    local t id out=()
+    t=$(now)
+    for id in "${!LAST[@]}"; do
+        (( t - LAST[$id] < IDLE )) && out+=("$id")
+    done
+    printf '%s\n' "${out[@]}" | jq -R -s -c 'split("\n") | map(select(length > 0) | tonumber)'
+}
+
 compact() {
     log "compact start"
     # Events are read sequentially below, so runs never overlap.
     while true; do
-        local ws_json active_json active active_windows gap_info gap src
+        local ws_json active_json active active_windows skip_json gap_info gap src
         ws_json=$(hyprctl -j workspaces 2>/dev/null) || return
         [ -n "$ws_json" ] || return
         active_json=$(hyprctl -j activeworkspace 2>/dev/null) || return
@@ -34,7 +55,8 @@ compact() {
             return
         fi
 
-        gap_info=$(jq -r --argjson act "$active" -f "$HERE/hypr-workspace-gap.jq" <<<"$ws_json")
+        skip_json=$(recent_json | jq -c --argjson a "$active" '. + [$a]')
+        gap_info=$(jq -r --argjson skip "$skip_json" -f "$HERE/hypr-workspace-gap.jq" <<<"$ws_json")
         [ -n "$gap_info" ] || { log "no gap"; return; }
 
         read -r gap src <<<"$gap_info"
@@ -53,6 +75,12 @@ compact
 socat -U - "UNIX-CONNECT:${XDG_RUNTIME_DIR}/hypr/${HYPRLAND_INSTANCE_SIGNATURE}/.socket2.sock" |
 while read -r line; do
     case "$line" in
-        destroyworkspace*) log "event: $line"; compact ;;
+        workspacev2*|createworkspacev2*)
+            id=${line#*>>}; id=${id%%,*}
+            LAST[$id]=$(now) ;;
+        destroyworkspacev2*)
+            id=${line#*>>}; id=${id%%,*}
+            unset "LAST[$id]"
+            log "event: $line"; compact ;;
     esac
 done
