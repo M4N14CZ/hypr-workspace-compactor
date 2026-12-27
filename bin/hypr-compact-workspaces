@@ -2,6 +2,10 @@
 # Keeps numbered Hyprland workspaces contiguous per monitor.
 # When a workspace is destroyed (emptied), windows from the next higher
 # workspace are moved down into the gap, repeating until there are no gaps.
+#
+# Hands off while you are working:
+#   - An empty active workspace is one you opened to use, so nothing moves.
+#   - The active workspace is never a source, so your focus is never moved.
 set -u
 
 # Single instance: a second copy exits immediately.
@@ -12,34 +16,35 @@ LOG="${XDG_STATE_HOME:-$HOME/.local/state}/hypr-compact-workspaces.log"
 mkdir -p "$(dirname "$LOG")"
 log() { printf '%s %s\n' "$(date +%T)" "$*" >>"$LOG"; }
 
+HERE="$(dirname "$(readlink -f "$0")")"
+
 compact() {
     log "compact start"
     # Events are read sequentially below, so runs never overlap.
     while true; do
-        local ws_json active gap_info
+        local ws_json active_json active active_windows gap_info gap src
         ws_json=$(hyprctl -j workspaces 2>/dev/null) || return
-        active=$(hyprctl -j activeworkspace 2>/dev/null | jq -r '.id // empty')
         [ -n "$ws_json" ] || return
+        active_json=$(hyprctl -j activeworkspace 2>/dev/null) || return
+        active=$(jq -r '.id // 0' <<<"$active_json")
+        active_windows=$(jq -r '.windows // 0' <<<"$active_json")
 
-        # Output: "<gap_id> <source_id>" for the first gap found on any monitor.
-        gap_info=$(jq -r -f "$(dirname "$(readlink -f "$0")")/hypr-workspace-gap.jq" <<<"$ws_json")
+        if [ "$active_windows" = 0 ]; then
+            log "active workspace $active is empty, leaving it alone"
+            return
+        fi
 
+        gap_info=$(jq -r --argjson act "$active" -f "$HERE/hypr-workspace-gap.jq" <<<"$ws_json")
         [ -n "$gap_info" ] || { log "no gap"; return; }
 
-        local gap src
         read -r gap src <<<"$gap_info"
         log "gap=$gap src=$src"
 
-        # Move every window off the source workspace into the gap, keeping focus put.
+        # Move every window off the source workspace into the gap. Focus stays put.
         hyprctl -j clients | jq -r --argjson s "$src" '.[] | select(.workspace.id == $s) | .address' |
         while read -r addr; do
             hyprctl dispatch "hl.dsp.window.move({ workspace = $gap, follow = false, window = 'address:$addr' })" >/dev/null
         done
-
-        # If the user was looking at the source workspace, follow its windows.
-        if [ "$active" = "$src" ]; then
-            hyprctl dispatch "hl.dsp.focus({ workspace = $gap })" >/dev/null
-        fi
     done
 }
 
